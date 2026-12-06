@@ -1,6 +1,13 @@
 name: build
+run-name: ${{ inputs.build_name || 'build' }}
 on:
   workflow_dispatch:
+    inputs:
+      build_name:
+        description: '本次工作流名称'
+        required: false
+        type: string
+        default: 'build'
   push:
     paths-ignore:
       - '.github/**'
@@ -39,7 +46,6 @@ jobs:
       - name: Select largest jar（shadow打包的fat包）
         id: jarfile
         run: |
-          # 按文件大小排序，取最大的那个jar（shadow胖包体积远大于普通jar）
           JAR_FILE=$(ls -S build/libs/*.jar | head -1)
           echo "jar=${JAR_FILE}" >> $GITHUB_OUTPUT
           echo "Selected jar: ${JAR_FILE}"

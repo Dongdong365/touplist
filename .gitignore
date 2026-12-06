@@ -4,13 +4,6 @@ out/
 target/
 *.class
 
-# Gradle 相关
-.gradle/
-gradle/
-gradlew
-gradlew.bat
-!gradle-wrapper.jar
-
 # IDE
 .idea/
 *.iml
