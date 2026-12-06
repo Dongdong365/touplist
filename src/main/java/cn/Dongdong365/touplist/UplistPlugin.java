@@ -82,6 +82,9 @@ public class UplistPlugin extends Plugin {
     private volatile long lastAutoReRegisterAt = 0L;
     /** 用户已执行 publish stop：阻止挂起的自动重新上架与它竞态 */
     private volatile boolean stopRequested = false;
+    /** 官方自检（self_info）确认端口不可达：gs1/gs4 各一侧。双侧同时确认 → 自动下架（列表里挂着连不进去的服务器会误导玩家） */
+    private volatile boolean gs1SelfCheckFailed = false;
+    private volatile boolean gs4SelfCheckFailed = false;
 
     // 配置（默认值与 src/main/resources/config.json 保持一致）
     private String publicIp = "example.com";
@@ -484,6 +487,9 @@ public class UplistPlugin extends Plugin {
     }
 
     private void sendSelfInfo() {
+        // 新周期开始，清空上一周期的自检结论（上一轮通了、这轮断了才算新结论）
+        gs1SelfCheckFailed = false;
+        gs4SelfCheckFailed = false;
         // 分别对每个服务器发送自检
         if (!userId.isEmpty()) {
             sendSelfInfoTo(userId, serverToken, OFFICIAL_URL_1, "gs1");
@@ -506,18 +512,45 @@ public class UplistPlugin extends Plugin {
                             @Override
                             public void onSuccess(String r2) {
                                 Log.debug(label + " 自检返回: " + r2);
-                                if (r2.contains("true")) Log.info(label + " 端口开放，公网状态 Y！");
-                                else Log.error(label + " 端口未开放，你没有开放到列表。内网穿透玩家请检查 UDP/TCP 映射配置是否正确，代理是否开启。提交的ip是否正确，公网ip的防火墙是否打开。");
+                                if (r2.contains("true")) {
+                                    Log.info(label + " 端口开放，公网状态 Y！");
+                                } else {
+                                    // 记录本侧自检失败，并检查另一侧结论；双侧均确认不通才自动下架
+                                    if (label.equals("gs1")) gs1SelfCheckFailed = true; else gs4SelfCheckFailed = true;
+                                    boolean otherPending = label.equals("gs1") ? !gs4SelfCheckFailed : !gs1SelfCheckFailed;
+                                    Log.error(label + " 端口未开放" + (otherPending ? "（自检进行中）" : "，两侧自检均失败。")
+                                            + " 内网穿透玩家请检查 UDP/TCP 映射配置是否正确，代理是否开启。提交的ip是否正确，公网ip的防火墙是否打开。");
+                                    if (!otherPending) stopServerIfPortsClosed();
+                                }
                             }
                             @Override
-                            public void onFailure(Exception e) { Log.error(label + " 自检请求失败: " + e.getMessage()); }
+                            public void onFailure(Exception e) {
+                                Log.error(label + " 自检请求失败: " + e.getMessage() + "（本次自检结论作废，等待下一轮）");
+                            }
                         });
                     }
                 } catch (Exception e) { Log.error(label + " 解析自检签名响应失败：", e); }
             }
             @Override
-            public void onFailure(Exception e) { Log.error(label + " 自检签名请求失败: " + e.getMessage()); }
+            public void onFailure(Exception e) { Log.error(label + " 自检签名请求失败: " + e.getMessage() + "（本次自检结论作废，等待下一轮）"); }
         });
+    }
+
+    /**
+     * 双侧自检均确认端口不可达 → 自动下架：一个官方连不进去的服务器挂在列表上只会误导玩家。
+     * 下架后停止续期；网络恢复后手动 publish start 重新上架（重新上架时会再自检）。
+     */
+    private void stopServerIfPortsClosed() {
+        Log.warn("官方自检确认 gs1 与 gs4 均无法连通本机端口，自动下架以避免向列表提交不可达的服务器。请检查内网穿透/端口映射/代理配置后重新执行 publish start。");
+        sendRequest("remove");
+        stopRequested = true;   // 阻止窗口期内挂起的自动重新上架
+        if (scheduler != null && !scheduler.isShutdown()) {
+            scheduler.shutdownNow();
+        }
+        scheduler = null;
+        renewing = false; isPublished = false; upState = false;
+        userId = ""; serverToken = "";
+        serverUp1 = false; serverUp2 = false;
     }
 
     private interface HttpCallback { void onSuccess(String r); void onFailure(Exception e); }
